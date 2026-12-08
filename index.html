@@ -376,31 +376,16 @@ function getDeviceId(){
   return id;
 }
 
-// Login to PlayFab with throwaway account, get session ticket
-async function playfabLogin(){
-  log('info','PlayFab login (throwaway account)…');
-  const deviceId=getDeviceId();
-  const resp=await fetch('https://'+PLAYFAB_TITLE+'.playfabapi.com/Client/LoginWithCustomID',{
-    method:'POST',
-    headers:{'Content-Type':'application/json','X-PlayFabSDK':'UnitySDK-2.244.260922'},
-    // Real Gilla uses "device-" + SystemInfo.deviceUniqueIdentifier as CustomId (GillaCloud.cs:445)
-    body:JSON.stringify({TitleId:PLAYFAB_TITLE,CustomId:'device-'+deviceId,CreateAccount:true})
-  });
-  const data=await resp.json();
-  if(data.code!==200) throw new Error('PlayFab error: '+(data.errorMessage||JSON.stringify(data)));
-  pfTicket=data.data.SessionTicket;
-  pfId=data.data.PlayFabId;
-  log('ok','PlayFab OK · pfId='+pfId.slice(0,8)+'…');
-  return {ticket:pfTicket, pfId:pfId};
-}
-
-// Exchange PlayFab session ticket with ShiftAuth for a Photon ticket
-async function shiftauthLogin(pfSessionTicket, pfId){
+// ShiftAuth IS the login — it handles PlayFab server-side and returns photonTicket + sessionId
+// (live title 1E8B93 has LoginWithCustomID disabled; only ShiftAuth-issued sessions accepted)
+async function shiftauthLogin(){
+  log('info','ShiftAuth login (device auth)…');
+  const clientId=getDeviceId();
   const nonce=Math.random().toString(36).slice(2)+Date.now().toString(36);
   const body={
     appId:'gilla',
-    clientId:getDeviceId(),
-    pfSessionTicket:pfSessionTicket,
+    clientId:clientId,
+    pfSessionTicket:'',   // empty on first contact — ShiftAuth creates the PF account server-side
     build:'481502',
     platform:'android',
     version:'0.1.0',
@@ -435,10 +420,11 @@ async function shiftauthLogin(pfSessionTicket, pfId){
       let d;
       try{ d=JSON.parse(text); } catch(e){ log('warn','ShiftAuth bad JSON: '+text.slice(0,80)); continue; }
       if(d.photonTicket){
-        log('ok','Got Photon ticket ✓');
-        return {photonTicket:d.photonTicket, sessionId:d.sessionId||pfId};
+        log('ok','ShiftAuth OK — Photon ticket received ✓');
+        return {photonTicket:d.photonTicket, sessionId:d.sessionId||clientId};
       }
       if(d.ok===false) throw new Error('ShiftAuth rejected: '+(d.reason||'unknown'));
+      log('warn','ShiftAuth no photonTicket in reply: '+text.slice(0,120));
     } catch(e){ log('warn','ShiftAuth '+(url.startsWith('/')?'proxy':url.split('/')[2])+' failed: '+e.message); }
   }
   throw new Error('ShiftAuth: no Photon ticket from any endpoint');
@@ -508,11 +494,10 @@ async function doJoin(){
   document.getElementById('btnJoin').textContent='Connecting…';
   setStatus('ing','Connecting…');
   try{
-    // Step 1: PlayFab throwaway login
-    const {ticket:pfSessTicket, pfId:myPfId}=await playfabLogin();
-    // Step 2: Exchange with ShiftAuth for real Photon ticket
-    const {photonTicket, sessionId}=await shiftauthLogin(pfSessTicket, myPfId);
-    // Step 3: Connect to Photon with the real ticket
+    // ShiftAuth is the ONLY login — it creates/verifies the account server-side
+    // Live title 1E8B93 has LoginWithCustomID disabled; must use ShiftAuth flow
+    const {photonTicket, sessionId}=await shiftauthLogin();
+    // Connect to Photon with the ShiftAuth-issued ticket
     log('info','Connecting to Photon · region='+REGION+' appVer='+APP_VER);
     lbc=mkClient(photonTicket, sessionId);
     lbc.connectToRegionMaster(REGION);
