@@ -365,7 +365,9 @@ const State=LB.LoadBalancingClient.State;
 let lbc=null, connected=false, targetRoom='';
 let pfTicket=null, pfId=null;
 
-const SHIFT_URLS=['https://signin.gillavr.com/signin','https://gillavr.pages.dev/signin'];
+// ShiftAuth is CORS-blocked in the browser — route through Vercel serverless proxy
+const SHIFT_PROXY='/api/shiftauth';
+const SHIFT_URLS_DIRECT=['https://signin.gillavr.com/signin','https://gillavr.pages.dev/signin'];
 
 // Generate or retrieve a persistent throwaway device ID
 function getDeviceId(){
@@ -415,26 +417,30 @@ async function shiftauthLogin(pfSessionTicket, pfId){
     devKey:'',
     selfCheck:''
   };
-  for(const url of SHIFT_URLS){
+  // Try Vercel proxy first (same-origin, no CORS issues), then direct fallback
+  const urlsToTry=[SHIFT_PROXY, ...SHIFT_URLS_DIRECT];
+  for(const url of urlsToTry){
     try{
-      log('info','ShiftAuth → '+url.replace('https://','').split('/')[0]+'…');
+      const label=url.startsWith('/')?'Vercel proxy':url.replace('https://','').split('/')[0];
+      log('info','ShiftAuth → '+label+'…');
       const resp=await fetch(url,{
         method:'POST',
         headers:{'Content-Type':'application/json'},
         body:JSON.stringify(body)
       });
       const text=await resp.text();
-      log('info','ShiftAuth HTTP '+resp.status+' · '+text.slice(0,80));
+      log('info','ShiftAuth HTTP '+resp.status+' · '+text.slice(0,120));
       if(!resp.ok) continue;
-      const d=JSON.parse(text);
+      let d;
+      try{ d=JSON.parse(text); } catch(e){ log('warn','ShiftAuth bad JSON: '+text.slice(0,80)); continue; }
       if(d.photonTicket){
         log('ok','Got Photon ticket ✓');
         return {photonTicket:d.photonTicket, sessionId:d.sessionId||pfId};
       }
       if(d.ok===false) throw new Error('ShiftAuth rejected: '+(d.reason||'unknown'));
-    } catch(e){ log('warn','ShiftAuth '+url.split('/')[2]+' failed: '+e.message); }
+    } catch(e){ log('warn','ShiftAuth '+(url.startsWith('/')?'proxy':url.split('/')[2])+' failed: '+e.message); }
   }
-  throw new Error('ShiftAuth: no Photon ticket from either endpoint');
+  throw new Error('ShiftAuth: no Photon ticket from any endpoint');
 }
 
 function mkClient(photonTicket, sessionId){
