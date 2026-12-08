@@ -382,8 +382,9 @@ async function playfabLogin(){
   const deviceId=getDeviceId();
   const resp=await fetch('https://'+PLAYFAB_TITLE+'.playfabapi.com/Client/LoginWithCustomID',{
     method:'POST',
-    headers:{'Content-Type':'application/json','X-PlayFabSDK':'UnitySDK-2.189.230802'},
-    body:JSON.stringify({TitleId:PLAYFAB_TITLE,CustomId:deviceId,CreateAccount:true})
+    headers:{'Content-Type':'application/json','X-PlayFabSDK':'UnitySDK-2.244.260922'},
+    // Real Gilla uses "device-" + SystemInfo.deviceUniqueIdentifier as CustomId (GillaCloud.cs:445)
+    body:JSON.stringify({TitleId:PLAYFAB_TITLE,CustomId:'device-'+deviceId,CreateAccount:true})
   });
   const data=await resp.json();
   if(data.code!==200) throw new Error('PlayFab error: '+(data.errorMessage||JSON.stringify(data)));
