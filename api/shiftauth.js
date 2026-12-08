@@ -50,7 +50,10 @@ export default async function handler(req, res) {
   }
 
   // Default: forward to ShiftAuth /signin
+  // Echo the outgoing body in a custom header so the browser can log exactly what we sent
   const bodyText = JSON.stringify(body);
+  res.setHeader('X-Sent-Body', bodyText.slice(0, 512));
+
   for (const host of SHIFT_HOSTS) {
     try {
       const resp = await fetch(host + '/signin', {

@@ -97,7 +97,7 @@
     <div class="hint-ico">⛏️</div>
     <h2>Enter a room code to get started</h2>
     <p>Type a Gilla room code and hit Join Room. Once in, pick a category and spawn items for everyone.</p>
-    <p style="font-size:11px;color:var(--muted);margin-top:4px;font-family:var(--fm)">App: 5b556c07 · Region: usw · Build: 481502</p>
+    <p style="font-size:11px;color:var(--muted);margin-top:4px;font-family:var(--fm)">App: 5b556c07 · Region: usw · Build: BETA</p>
   </div>
   <div id="items" style="display:none"></div>
 </main>
@@ -378,7 +378,7 @@ function getDeviceId(){
 }
 
 // Build stamp values from GillaBuildStamp.json (real game)
-const BUILD_CODE='481502';
+const BUILD_CODE='BETA';
 const APP_VERSION='0.1.0';
 const APP_IDENTIFIER='com.playgilla.gilla';
 // signer field from GillaBuildStamp.json — used as manifestHash in ChallengeBody
@@ -392,6 +392,10 @@ async function proxyPost(action, body){
     body:JSON.stringify({_action:action, ...body})
   });
   const text=await resp.text();
+  if(action==='signin'){
+    const sent=resp.headers.get('X-Sent-Body')||'(not echoed)';
+    log('info','Proxy ['+action+'] sent: '+sent.slice(0,200));
+  }
   log('info','Proxy ['+action+'] HTTP '+resp.status+' · '+text.slice(0,180));
   let d;
   try{ d=JSON.parse(text); } catch(e){ throw new Error('Proxy bad JSON ['+action+']: '+text.slice(0,80)); }
@@ -432,7 +436,7 @@ async function shiftauthLogin(){
     clientId:clientId,
     pfSessionTicket:pfSessionTicket,
     build:BUILD_CODE,
-    platform:'android',
+    platform:'quest',
     version:APP_VERSION,
     nonce:nonce,
     metaUserId:'',
