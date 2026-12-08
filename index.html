@@ -387,11 +387,13 @@ const MANIFEST_HASH='87e810c6e92c3f285d3782cad3c64589afbcddb132576a70c62c43fbf60
 //   Step 1: POST /nonce     {appId} → {nonce}
 //   Step 2: POST /challenge {appId, build, version, manifestHash, nonce, devKey} → {ok}
 //   Step 3: POST /signin    {LoginBody with nonce} → {photonTicket, sessionId, ...}
+// _path is sent in the request body so the proxy knows which ShiftAuth endpoint to forward to
+// (Vercel can't route /api/shiftauth/nonce to the same function without complex config)
 async function shiftPost(path, body){
-  const resp=await fetch(SHIFT_PROXY+path,{
+  const resp=await fetch(SHIFT_PROXY,{
     method:'POST',
     headers:{'Content-Type':'application/json'},
-    body:JSON.stringify(body)
+    body:JSON.stringify({_path:path, ...body})
   });
   const text=await resp.text();
   log('info','ShiftAuth '+path+' HTTP '+resp.status+' · '+text.slice(0,150));
