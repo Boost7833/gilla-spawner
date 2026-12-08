@@ -358,19 +358,55 @@ const CATS=[
 const APP_ID='5b556c07-784d-4c1a-9c56-1a5fc0a3c47b';
 const APP_VER='481502';
 const REGION='usw';
+const PLAYFAB_TITLE='1C9B1A';
 const LB=window.Photon.LoadBalancing;
 const State=LB.LoadBalancingClient.State;
 
 let lbc=null, connected=false, targetRoom='';
+let pfTicket=null, pfId=null;
 
-function mkClient(){
+// Generate or retrieve a persistent throwaway device ID
+function getDeviceId(){
+  let id=localStorage.getItem('gilla_device_id');
+  if(!id){ id='device-'+Math.random().toString(36).slice(2)+Date.now().toString(36); localStorage.setItem('gilla_device_id',id); }
+  return id;
+}
+
+// Login to PlayFab with throwaway account, get session ticket
+async function playfabLogin(){
+  log('info','PlayFab login (throwaway account)…');
+  const deviceId=getDeviceId();
+  const resp=await fetch('https://'+PLAYFAB_TITLE+'.playfabapi.com/Client/LoginWithCustomID',{
+    method:'POST',
+    headers:{'Content-Type':'application/json','X-PlayFabSDK':'UnitySDK-2.189.230802'},
+    body:JSON.stringify({TitleId:PLAYFAB_TITLE,CustomId:deviceId,CreateAccount:true})
+  });
+  const data=await resp.json();
+  if(data.code!==200) throw new Error('PlayFab error: '+JSON.stringify(data.errorMessage||data));
+  pfTicket=data.data.SessionTicket;
+  pfId=data.data.PlayFabId;
+  log('ok','PlayFab OK · pfId='+pfId.slice(0,8)+'… ticket='+pfTicket.slice(0,16)+'…');
+  return pfTicket;
+}
+
+function mkClient(ticket){
   const c=new LB.LoadBalancingClient(window.Photon.ConnectionProtocol.Wss, APP_ID, APP_VER);
+
+  // Set custom auth using PlayFab session ticket directly
+  // (same format as TicketAuth in NetworkBootstrap.cs but using PlayFab ticket as token)
+  if(ticket){
+    const auth=new LB.AuthenticationValues();
+    auth.AuthType=LB.CustomAuthenticationType.Custom;
+    auth.Token=ticket;
+    // Try the same params Gilla uses: token + appId + sessionId
+    auth.setAuthParameters('token='+encodeURIComponent(ticket)+'&appId=gilla&sessionId='+pfId);
+    c.AuthValues=auth;
+    log('info','Auth: Custom (PlayFab ticket as token)');
+  }
 
   c.onStateChange=function(state){
     const names={[-1]:'Error',0:'Uninit',1:'ConnectingNS',2:'ConnectedNS',3:'ConnectingMaster',4:'ConnectedMaster',5:'JoinedLobby',6:'ConnectingGame',7:'ConnectedGame',8:'Joined',10:'Disconnected'};
     log('info','State → '+(names[state]||state));
-
-    // On master server or lobby — join the target room
     if(state===State.ConnectedToMaster||state===State.JoinedLobby){
       log('info','On master — joining "'+targetRoom.toUpperCase()+'"…');
       setStatus('ing','Joining room…');
@@ -387,6 +423,7 @@ function mkClient(){
 
   c.onError=function(code,msg){
     log('err','Photon error '+code+': '+msg);
+    if(code===3101) log('warn','Auth rejected — Photon custom auth requires ShiftAuth token (PlayFab ticket alone not accepted)');
     setStatus('err','Error '+code);
     resetBtn();
   };
@@ -395,11 +432,10 @@ function mkClient(){
     log('info','Event '+code+' from actor '+actorNr);
   };
 
-  // Catch join failures (error 32758 = room not found)
   c.onOperationResponse=function(errCode,errMsg,opCode){
     if(errCode!==0){
       log('err','Op '+opCode+' failed ['+errCode+']: '+errMsg);
-      if(errCode===32758) log('warn','Room not found — is the code active in Gilla right now?');
+      if(errCode===32758) log('warn','Room not found — is Gilla running with this room code?');
       setStatus('err','Error '+errCode);
       resetBtn();
     }
@@ -413,17 +449,23 @@ function mkClient(){
   return c;
 }
 
-function doJoin(){
+async function doJoin(){
   const room=document.getElementById('roomInput').value.trim();
   if(!room){log('warn','Enter a room code first');return;}
   targetRoom=room;
   document.getElementById('btnJoin').disabled=true;
   document.getElementById('btnJoin').textContent='Connecting…';
   setStatus('ing','Connecting…');
-  log('info','Connecting · region='+REGION+' appVer='+APP_VER);
-  lbc=mkClient();
-  try{ lbc.connectToRegionMaster(REGION); }
-  catch(e){ log('err','Connect threw: '+e.message); setStatus('err','Failed'); resetBtn(); }
+  try{
+    const ticket=await playfabLogin();
+    log('info','Connecting to Photon · region='+REGION+' appVer='+APP_VER);
+    lbc=mkClient(ticket);
+    lbc.connectToRegionMaster(REGION);
+  } catch(e){
+    log('err','Error: '+e.message);
+    setStatus('err','Failed');
+    resetBtn();
+  }
 }
 
 function doLeave(){
