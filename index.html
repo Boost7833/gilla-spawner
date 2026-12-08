@@ -532,11 +532,16 @@ async function doJoin(){
   document.getElementById('btnJoin').textContent='Connecting…';
   setStatus('ing','Connecting…');
   try{
-    // ShiftAuth is the ONLY login — it creates/verifies the account server-side
-    // Live title 1E8B93 has LoginWithCustomID disabled; must use ShiftAuth flow
-    const {photonTicket, sessionId}=await shiftauthLogin();
-    // Connect to Photon with the ShiftAuth-issued ticket
-    log('info','Connecting to Photon · region='+REGION+' appVer='+APP_VER);
+    // First try full ShiftAuth flow; if it fails, fall back to no-auth Photon connection
+    let photonTicket=null, sessionId=null;
+    try{
+      const r=await shiftauthLogin();
+      photonTicket=r.photonTicket;
+      sessionId=r.sessionId;
+    } catch(authErr){
+      log('warn','ShiftAuth failed ('+authErr.message+') — trying Photon without custom auth...');
+    }
+    log('info','Connecting to Photon · region='+REGION+' appVer='+APP_VER+(photonTicket?' (with ShiftAuth ticket)':' (NO AUTH — testing)'));
     lbc=mkClient(photonTicket, sessionId);
     lbc.connectToRegionMaster(REGION);
   } catch(e){
