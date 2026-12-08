@@ -365,6 +365,8 @@ const State=LB.LoadBalancingClient.State;
 let lbc=null, connected=false, targetRoom='';
 let pfTicket=null, pfId=null;
 
+const SHIFT_URLS=['https://signin.gillavr.com/signin','https://gillavr.pages.dev/signin'];
+
 // Generate or retrieve a persistent throwaway device ID
 function getDeviceId(){
   let id=localStorage.getItem('gilla_device_id');
@@ -382,26 +384,68 @@ async function playfabLogin(){
     body:JSON.stringify({TitleId:PLAYFAB_TITLE,CustomId:deviceId,CreateAccount:true})
   });
   const data=await resp.json();
-  if(data.code!==200) throw new Error('PlayFab error: '+JSON.stringify(data.errorMessage||data));
+  if(data.code!==200) throw new Error('PlayFab error: '+(data.errorMessage||JSON.stringify(data)));
   pfTicket=data.data.SessionTicket;
   pfId=data.data.PlayFabId;
-  log('ok','PlayFab OK · pfId='+pfId.slice(0,8)+'… ticket='+pfTicket.slice(0,16)+'…');
-  return pfTicket;
+  log('ok','PlayFab OK · pfId='+pfId.slice(0,8)+'…');
+  return {ticket:pfTicket, pfId:pfId};
 }
 
-function mkClient(ticket){
+// Exchange PlayFab session ticket with ShiftAuth for a Photon ticket
+async function shiftauthLogin(pfSessionTicket, pfId){
+  const nonce=Math.random().toString(36).slice(2)+Date.now().toString(36);
+  const body={
+    appId:'gilla',
+    clientId:getDeviceId(),
+    pfSessionTicket:pfSessionTicket,
+    build:'481502',
+    platform:'android',
+    version:'0.1.0',
+    nonce:nonce,
+    metaUserId:'',
+    displayName:'',
+    attestationToken:'',
+    nativeFlags:'',
+    attestError:'',
+    teePub:'',
+    teeSig:'',
+    teeKeyId:'',
+    teeHwSig:'',
+    teeHwVer:'',
+    devKey:'',
+    selfCheck:''
+  };
+  for(const url of SHIFT_URLS){
+    try{
+      log('info','ShiftAuth → '+url.replace('https://','').split('/')[0]+'…');
+      const resp=await fetch(url,{
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify(body)
+      });
+      const text=await resp.text();
+      log('info','ShiftAuth HTTP '+resp.status+' · '+text.slice(0,80));
+      if(!resp.ok) continue;
+      const d=JSON.parse(text);
+      if(d.photonTicket){
+        log('ok','Got Photon ticket ✓');
+        return {photonTicket:d.photonTicket, sessionId:d.sessionId||pfId};
+      }
+      if(d.ok===false) throw new Error('ShiftAuth rejected: '+(d.reason||'unknown'));
+    } catch(e){ log('warn','ShiftAuth '+url.split('/')[2]+' failed: '+e.message); }
+  }
+  throw new Error('ShiftAuth: no Photon ticket from either endpoint');
+}
+
+function mkClient(photonTicket, sessionId){
   const c=new LB.LoadBalancingClient(window.Photon.ConnectionProtocol.Wss, APP_ID, APP_VER);
 
-  // Set custom auth using PlayFab session ticket directly
-  // (same format as TicketAuth in NetworkBootstrap.cs but using PlayFab ticket as token)
-  if(ticket){
+  if(photonTicket){
     const auth=new LB.AuthenticationValues();
     auth.AuthType=LB.CustomAuthenticationType.Custom;
-    auth.Token=ticket;
-    // Try the same params Gilla uses: token + appId + sessionId
-    auth.setAuthParameters('token='+encodeURIComponent(ticket)+'&appId=gilla&sessionId='+pfId);
+    auth.setAuthParameters('token='+encodeURIComponent(photonTicket)+'&appId=gilla&sessionId='+encodeURIComponent(sessionId||''));
     c.AuthValues=auth;
-    log('info','Auth: Custom (PlayFab ticket as token)');
+    log('info','Auth: Custom (ShiftAuth Photon ticket)');
   }
 
   c.onStateChange=function(state){
@@ -457,9 +501,13 @@ async function doJoin(){
   document.getElementById('btnJoin').textContent='Connecting…';
   setStatus('ing','Connecting…');
   try{
-    const ticket=await playfabLogin();
+    // Step 1: PlayFab throwaway login
+    const {ticket:pfSessTicket, pfId:myPfId}=await playfabLogin();
+    // Step 2: Exchange with ShiftAuth for real Photon ticket
+    const {photonTicket, sessionId}=await shiftauthLogin(pfSessTicket, myPfId);
+    // Step 3: Connect to Photon with the real ticket
     log('info','Connecting to Photon · region='+REGION+' appVer='+APP_VER);
-    lbc=mkClient(ticket);
+    lbc=mkClient(photonTicket, sessionId);
     lbc.connectToRegionMaster(REGION);
   } catch(e){
     log('err','Error: '+e.message);
