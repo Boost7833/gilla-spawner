@@ -1,6 +1,6 @@
 // Vercel serverless CORS proxy for ShiftAuth
-// Handles any path: /api/shiftauth/nonce, /api/shiftauth/signin, etc.
-// Strips /api/shiftauth prefix and forwards to the real ShiftAuth servers.
+// vercel.json rewrites /api/shiftauth/* → this function
+// req.url will be /api/shiftauth/nonce, /api/shiftauth/signin, etc.
 
 const SHIFT_HOSTS = [
   'https://signin.gillavr.com',
@@ -14,28 +14,26 @@ export default async function handler(req, res) {
 
   if (req.method === 'OPTIONS') return res.status(200).end();
 
-  // Extract sub-path: /api/shiftauth/nonce -> /nonce, /api/shiftauth/signin -> /signin
-  const prefix = '/api/shiftauth';
-  let subPath = req.url || '';
-  // Strip query string from subPath for path determination
-  const qIdx = subPath.indexOf('?');
-  const qs = qIdx >= 0 ? subPath.slice(qIdx) : '';
-  subPath = qIdx >= 0 ? subPath.slice(0, qIdx) : subPath;
-  if (subPath.startsWith(prefix)) subPath = subPath.slice(prefix.length) || '/';
-  if (!subPath.startsWith('/')) subPath = '/' + subPath;
+  // Parse sub-path from req.url
+  // e.g. /api/shiftauth/nonce → /nonce
+  //      /api/shiftauth       → /signin  (default)
+  const rawUrl = req.url || '';
+  const afterBase = rawUrl.replace(/^\/api\/shiftauth/, '').split('?')[0];
+  const subPath = afterBase && afterBase !== '/' ? afterBase : '/signin';
 
-  const bodyText = req.method !== 'GET' ? JSON.stringify(req.body) : undefined;
+  const bodyText = req.method !== 'GET' && req.body
+    ? JSON.stringify(req.body)
+    : undefined;
 
   for (const host of SHIFT_HOSTS) {
     try {
-      const url = host + subPath + qs;
+      const url = host + subPath;
       const resp = await fetch(url, {
-        method: req.method,
+        method: req.method === 'GET' ? 'GET' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: bodyText
       });
       const text = await resp.text();
-      // Forward status and body verbatim
       res.status(resp.status).send(text);
       return;
     } catch (e) {

@@ -1,0 +1,6 @@
+{
+  "rewrites": [
+    { "source": "/api/shiftauth/(.*)", "destination": "/api/shiftauth" },
+    { "source": "/api/shiftauth", "destination": "/api/shiftauth" }
+  ]
+}
