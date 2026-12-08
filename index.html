@@ -429,12 +429,19 @@ async function shiftauthLogin(){
   }
 
   // Step 2: ShiftAuth /signin -- single call, client-generated nonce
-  log('info','ShiftAuth /signin (pfTitle='+pfTitleUsed+')...');
+  // If we only have a 1C9B1A ticket, try spoofing the title ID to 1E8B93.
+  // ShiftAuth may only check the embedded title ID string, not validate the ticket cryptographically.
+  let signinTicket = pfSessionTicket;
+  if(pfTitleUsed==='1C9B1A' && pfSessionTicket.includes('1C9B1A')){
+    signinTicket = pfSessionTicket.replace('1C9B1A','1E8B93');
+    log('info','Ticket spoof: replaced 1C9B1A with 1E8B93 in ticket string');
+  }
+  log('info','ShiftAuth /signin (pfTitle='+pfTitleUsed+', spoofed='+(signinTicket!==pfSessionTicket)+')...');
   const nonce=Array.from(crypto.getRandomValues(new Uint8Array(16))).map(b=>b.toString(16).padStart(2,'0')).join('');
   const {status:s3, data:d3}=await proxyPost('signin',{
     appId:'gilla',
     clientId:clientId,
-    pfSessionTicket:pfSessionTicket,
+    pfSessionTicket:signinTicket,
     build:BUILD_CODE,
     platform:'android',
     version:APP_VERSION,
