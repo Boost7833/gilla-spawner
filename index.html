@@ -433,35 +433,44 @@ async function shiftauthLogin(){
     log('info','Ticket spoof: 1C9B1A→1E8B93');
   }
 
-  // --- Step 1: GET a server-issued nonce from ShiftAuth /nonce ---
-  // The real game called AskNonce() first; a client-generated nonce causes "bad-request".
-  log('info','ShiftAuth step 1: requesting nonce from /nonce...');
-  const {status:sN, data:dN}=await proxyPost('nonce',{appId:'gilla'});
-  log('info','ShiftAuth /nonce HTTP '+sN+' \xb7 '+JSON.stringify(dN));
-  if(sN!==200||!dN.nonce){
-    throw new Error('ShiftAuth /nonce failed ('+sN+'): '+JSON.stringify(dN));
-  }
-  const serverNonce=dN.nonce;
-  log('ok','Got server nonce: '+serverNonce.slice(0,32)+'...');
+  // --- Nonce: try multiple formats to find what ShiftAuth accepts ---
+  // /nonce returns 404, so nonce is client-generated but must match a specific format.
+  // Try: UUID (with dashes), UUID (no dashes), hex-32, base64-32
+  const makeUUID=()=>{
+    const b=crypto.getRandomValues(new Uint8Array(16));
+    b[6]=(b[6]&0x0f)|0x40; b[8]=(b[8]&0x3f)|0x80;
+    const h=[...b].map(x=>x.toString(16).padStart(2,'0')).join('');
+    return h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20);
+  };
+  const nonces={
+    uuid: makeUUID(),
+    hexPlain: Array.from(crypto.getRandomValues(new Uint8Array(16))).map(b=>b.toString(16).padStart(2,'0')).join(''),
+    b64: btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24)))),
+  };
+  log('info','Probing nonce formats: '+JSON.stringify(nonces));
 
-  // --- Step 2: challenge with build/version/manifestHash ---
-  log('info','ShiftAuth step 2: /challenge...');
-  const {status:sC, data:dC}=await proxyPost('challenge',{
-    appId:'gilla',
-    build:BUILD_CODE,
-    version:APP_VERSION,
-    manifestHash:MANIFEST_HASH,
-    nonce:serverNonce,
-    devKey:''
-  });
-  log('info','ShiftAuth /challenge HTTP '+sC+' \xb7 '+JSON.stringify(dC));
-  // Challenge may succeed (200) or be optional — either way proceed to signin
-  if(sC!==200){
-    log('warn','Challenge failed ('+sC+') — proceeding to /signin anyway');
+  // Try each nonce format with the /signin endpoint to find which one doesn't get bad-request
+  let serverNonce=null;
+  for(const [fmt, nonceVal] of Object.entries(nonces)){
+    try{
+      const {status:sT, data:dT}=await proxyPost('signin',{
+        appId:'gilla',clientId:clientId,pfSessionTicket:'',build:BUILD_CODE,
+        platform:'android',version:APP_VERSION,nonce:nonceVal,
+        metaUserId:'',displayName:'',attestationToken:'',nativeFlags:'',attestError:'',
+        teePub:'',teeSig:'',teeKeyId:'',teeHwSig:'',teeHwVer:'',devKey:'',selfCheck:''
+      });
+      log('info','Nonce fmt ['+fmt+'='+nonceVal.slice(0,20)+'...] → HTTP '+sT+' '+JSON.stringify(dT));
+      // A non-bad-request response (even a different error) means nonce format was accepted
+      if(dT.refused !== 'bad-request'){
+        serverNonce=nonceVal;
+        log('ok','Nonce format accepted: '+fmt);
+        break;
+      }
+    }catch(e){log('warn','Nonce probe ['+fmt+'] err: '+e.message);}
   }
+  if(!serverNonce) serverNonce=nonces.uuid; // default to UUID if all fail
 
-  // --- Step 3: /signin with server nonce ---
-  log('info','ShiftAuth step 3: /signin (pfTitle='+pfTitleUsed+')...');
+  log('info','ShiftAuth /signin (pfTitle='+pfTitleUsed+', nonce='+serverNonce.slice(0,20)+'...)');
   const {status:s3, data:d3}=await proxyPost('signin',{
     appId:'gilla',
     clientId:clientId,
@@ -488,6 +497,15 @@ async function shiftauthLogin(){
     return {photonTicket:d3.photonTicket, sessionId:d3.sessionId||clientId};
   }
   log('warn','ShiftAuth full response: '+JSON.stringify(d3));
+  // If still bad-request, also run the endpoint probe to map the server
+  if(d3.refused==='bad-request'){
+    log('info','Running endpoint probe...');
+    try{
+      const r=await fetch(SHIFT_PROXY,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({_action:'probe'})});
+      const pd=await r.json();
+      log('info','Probe: '+JSON.stringify(pd).slice(0,500));
+    }catch(e){log('warn','Probe err: '+e.message);}
+  }
   throw new Error('ShiftAuth /signin failed ('+s3+'): '+(d3.reason||JSON.stringify(d3)));
 }
 
