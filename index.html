@@ -401,18 +401,31 @@ async function proxyPost(action, body){
 async function shiftauthLogin(){
   const clientId=getDeviceId();
 
-  // Step 1: Get a PlayFab session ticket via server-side proxy call to title 1C9B1A
-  // 1C9B1A is the open-source dev title that has LoginWithCustomID enabled
-  log('info','PlayFab login via proxy (title 1C9B1A)...');
-  const {status:pfStatus, data:pfData}=await proxyPost('playfab',{customId:'device-'+clientId});
-  if(pfStatus!==200||!pfData.data?.SessionTicket){
-    throw new Error('PlayFab proxy login failed ('+pfStatus+'): '+(pfData.errorMessage||JSON.stringify(pfData).slice(0,120)));
+  // Step 1: Get a PlayFab session ticket for title 1E8B93 (the real Gilla title)
+  // Try the real title first (server-to-server may bypass the browser restriction).
+  // Fall back to 1C9B1A (open-source dev title) if 1E8B93 blocks us.
+  let pfSessionTicket='';
+  let pfTitleUsed='';
+  log('info','PlayFab login via proxy -- trying real title 1E8B93...');
+  const {status:pfStatus1, data:pfData1}=await proxyPost('playfab-real',{customId:'device-'+clientId});
+  if(pfStatus1===200 && pfData1.data?.SessionTicket){
+    pfSessionTicket=pfData1.data.SessionTicket;
+    pfTitleUsed='1E8B93';
+    log('ok','PlayFab 1E8B93 ticket OK: '+pfSessionTicket.slice(0,32)+'...');
+  } else {
+    log('warn','1E8B93 blocked ('+pfStatus1+'): '+(pfData1.errorMessage||pfData1.errorCode||JSON.stringify(pfData1).slice(0,80)));
+    log('info','Falling back to dev title 1C9B1A...');
+    const {status:pfStatus2, data:pfData2}=await proxyPost('playfab',{customId:'device-'+clientId});
+    if(pfStatus2!==200||!pfData2.data?.SessionTicket){
+      throw new Error('PlayFab proxy login failed ('+pfStatus2+'): '+(pfData2.errorMessage||JSON.stringify(pfData2).slice(0,120)));
+    }
+    pfSessionTicket=pfData2.data.SessionTicket;
+    pfTitleUsed='1C9B1A';
+    log('ok','PlayFab 1C9B1A ticket OK (fallback): '+pfSessionTicket.slice(0,32)+'...');
   }
-  const pfSessionTicket=pfData.data.SessionTicket;
-  log('ok','PlayFab ticket OK: '+pfSessionTicket.slice(0,32)+'...');
 
-  // Step 2: ShiftAuth /signin -- single call, client-generated nonce (no /nonce endpoint exists on ShiftAuth)
-  log('info','ShiftAuth /signin...');
+  // Step 2: ShiftAuth /signin -- single call, client-generated nonce
+  log('info','ShiftAuth /signin (pfTitle='+pfTitleUsed+')...');
   const nonce=Array.from(crypto.getRandomValues(new Uint8Array(16))).map(b=>b.toString(16).padStart(2,'0')).join('');
   const {status:s3, data:d3}=await proxyPost('signin',{
     appId:'gilla',
@@ -439,6 +452,8 @@ async function shiftauthLogin(){
     log('ok','ShiftAuth OK -- Photon ticket received');
     return {photonTicket:d3.photonTicket, sessionId:d3.sessionId||clientId};
   }
+  // Log full response for debugging
+  log('warn','ShiftAuth full response: '+JSON.stringify(d3));
   throw new Error('ShiftAuth /signin failed ('+s3+'): '+(d3.reason||JSON.stringify(d3)));
 }
 
