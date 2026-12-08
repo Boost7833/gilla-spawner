@@ -437,6 +437,18 @@ async function shiftauthLogin(){
     log('info','Ticket spoof: replaced 1C9B1A with 1E8B93 in ticket string');
   }
   log('info','ShiftAuth /signin (pfTitle='+pfTitleUsed+', spoofed='+(signinTicket!==pfSessionTicket)+')...');
+
+  // Diagnostic: probe with empty ticket to see if error differs from spoofed ticket
+  try{
+    const {status:sP,data:dP}=await proxyPost('signin',{
+      appId:'gilla',clientId:clientId,pfSessionTicket:'',build:BUILD_CODE,
+      platform:'android',version:APP_VERSION,nonce:'00000000000000000000000000000000',
+      metaUserId:'',displayName:'',attestationToken:'',nativeFlags:'',attestError:'',
+      teePub:'',teeSig:'',teeKeyId:'',teeHwSig:'',teeHwVer:'',devKey:'',selfCheck:''
+    });
+    log('info','ShiftAuth probe (empty ticket) HTTP '+sP+' \xb7 '+JSON.stringify(dP));
+  }catch(pe){log('warn','Probe failed: '+pe.message);}
+
   const nonce=Array.from(crypto.getRandomValues(new Uint8Array(16))).map(b=>b.toString(16).padStart(2,'0')).join('');
   const {status:s3, data:d3}=await proxyPost('signin',{
     appId:'gilla',
