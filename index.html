@@ -405,9 +405,7 @@ async function proxyPost(action, body){
 async function shiftauthLogin(){
   const clientId=getDeviceId();
 
-  // Step 1: Get a PlayFab session ticket for title 1E8B93 (the real Gilla title)
-  // Try the real title first (server-to-server may bypass the browser restriction).
-  // Fall back to 1C9B1A (open-source dev title) if 1E8B93 blocks us.
+  // --- PlayFab: get a session ticket ---
   let pfSessionTicket='';
   let pfTitleUsed='';
   log('info','PlayFab login via proxy -- trying real title 1E8B93...');
@@ -428,28 +426,42 @@ async function shiftauthLogin(){
     log('ok','PlayFab 1C9B1A ticket OK (fallback): '+pfSessionTicket.slice(0,32)+'...');
   }
 
-  // Step 2: ShiftAuth /signin -- single call, client-generated nonce
-  // If we only have a 1C9B1A ticket, try spoofing the title ID to 1E8B93.
-  // ShiftAuth may only check the embedded title ID string, not validate the ticket cryptographically.
-  let signinTicket = pfSessionTicket;
+  // Spoof title ID if on dev ticket
+  let signinTicket=pfSessionTicket;
   if(pfTitleUsed==='1C9B1A' && pfSessionTicket.includes('1C9B1A')){
-    signinTicket = pfSessionTicket.replace('1C9B1A','1E8B93');
-    log('info','Ticket spoof: replaced 1C9B1A with 1E8B93 in ticket string');
+    signinTicket=pfSessionTicket.replace('1C9B1A','1E8B93');
+    log('info','Ticket spoof: 1C9B1A→1E8B93');
   }
-  log('info','ShiftAuth /signin (pfTitle='+pfTitleUsed+', spoofed='+(signinTicket!==pfSessionTicket)+')...');
 
-  // Diagnostic: probe with empty ticket to see if error differs from spoofed ticket
-  try{
-    const {status:sP,data:dP}=await proxyPost('signin',{
-      appId:'gilla',clientId:clientId,pfSessionTicket:'',build:BUILD_CODE,
-      platform:'android',version:APP_VERSION,nonce:'00000000000000000000000000000000',
-      metaUserId:'',displayName:'',attestationToken:'',nativeFlags:'',attestError:'',
-      teePub:'',teeSig:'',teeKeyId:'',teeHwSig:'',teeHwVer:'',devKey:'',selfCheck:''
-    });
-    log('info','ShiftAuth probe (empty ticket) HTTP '+sP+' \xb7 '+JSON.stringify(dP));
-  }catch(pe){log('warn','Probe failed: '+pe.message);}
+  // --- Step 1: GET a server-issued nonce from ShiftAuth /nonce ---
+  // The real game called AskNonce() first; a client-generated nonce causes "bad-request".
+  log('info','ShiftAuth step 1: requesting nonce from /nonce...');
+  const {status:sN, data:dN}=await proxyPost('nonce',{appId:'gilla'});
+  log('info','ShiftAuth /nonce HTTP '+sN+' \xb7 '+JSON.stringify(dN));
+  if(sN!==200||!dN.nonce){
+    throw new Error('ShiftAuth /nonce failed ('+sN+'): '+JSON.stringify(dN));
+  }
+  const serverNonce=dN.nonce;
+  log('ok','Got server nonce: '+serverNonce.slice(0,32)+'...');
 
-  const nonce=Array.from(crypto.getRandomValues(new Uint8Array(16))).map(b=>b.toString(16).padStart(2,'0')).join('');
+  // --- Step 2: challenge with build/version/manifestHash ---
+  log('info','ShiftAuth step 2: /challenge...');
+  const {status:sC, data:dC}=await proxyPost('challenge',{
+    appId:'gilla',
+    build:BUILD_CODE,
+    version:APP_VERSION,
+    manifestHash:MANIFEST_HASH,
+    nonce:serverNonce,
+    devKey:''
+  });
+  log('info','ShiftAuth /challenge HTTP '+sC+' \xb7 '+JSON.stringify(dC));
+  // Challenge may succeed (200) or be optional — either way proceed to signin
+  if(sC!==200){
+    log('warn','Challenge failed ('+sC+') — proceeding to /signin anyway');
+  }
+
+  // --- Step 3: /signin with server nonce ---
+  log('info','ShiftAuth step 3: /signin (pfTitle='+pfTitleUsed+')...');
   const {status:s3, data:d3}=await proxyPost('signin',{
     appId:'gilla',
     clientId:clientId,
@@ -457,7 +469,7 @@ async function shiftauthLogin(){
     build:BUILD_CODE,
     platform:'android',
     version:APP_VERSION,
-    nonce:nonce,
+    nonce:serverNonce,
     metaUserId:'',
     displayName:'',
     attestationToken:'',
@@ -475,7 +487,6 @@ async function shiftauthLogin(){
     log('ok','ShiftAuth OK -- Photon ticket received');
     return {photonTicket:d3.photonTicket, sessionId:d3.sessionId||clientId};
   }
-  // Log full response for debugging
   log('warn','ShiftAuth full response: '+JSON.stringify(d3));
   throw new Error('ShiftAuth /signin failed ('+s3+'): '+(d3.reason||JSON.stringify(d3)));
 }

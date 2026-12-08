@@ -1,7 +1,9 @@
 // Vercel serverless proxy for ShiftAuth + PlayFab
 // _action: "playfab"      → LoginWithCustomID on title 1C9B1A (dev title, unrestricted)
 // _action: "playfab-real" → LoginWithCustomID on title 1E8B93 (real Gilla title, may be blocked)
-// _action: "signin"       → POST to signin.gillavr.com/signin (ShiftAuth)
+// _action: "nonce"        → POST to signin.gillavr.com/nonce  (step 1 of 3-step auth)
+// _action: "challenge"    → POST to signin.gillavr.com/challenge (step 2 of 3-step auth)
+// _action: "signin"       → POST to signin.gillavr.com/signin (ShiftAuth step 3)
 
 const SHIFT_HOSTS = [
   'https://signin.gillavr.com',
@@ -25,6 +27,23 @@ async function playfabLogin(titleId, customId) {
   return { status: resp.status, text: await resp.text() };
 }
 
+async function shiftPost(path, body) {
+  const bodyText = JSON.stringify(body);
+  for (const host of SHIFT_HOSTS) {
+    try {
+      const resp = await fetch(host + path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: bodyText
+      });
+      return { status: resp.status, text: await resp.text(), host };
+    } catch (e) {
+      // try next host
+    }
+  }
+  throw new Error('all ShiftAuth hosts failed for ' + path);
+}
+
 export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
@@ -36,9 +55,6 @@ export default async function handler(req, res) {
   const { _action = 'signin', ...body } = req.body || {};
 
   if (_action === 'playfab' || _action === 'playfab-real') {
-    // Server-side PlayFab LoginWithCustomID
-    // 1C9B1A = open-source dev title (LoginWithCustomID enabled)
-    // 1E8B93 = real live Gilla title (may have LoginWithCustomID restricted)
     const titleId = _action === 'playfab-real' ? '1E8B93' : '1C9B1A';
     try {
       const { status, text } = await playfabLogin(titleId, body.customId);
@@ -49,25 +65,43 @@ export default async function handler(req, res) {
     return;
   }
 
-  // Default: forward to ShiftAuth /signin
-  // Echo the outgoing body in a custom header so the browser can log exactly what we sent
+  if (_action === 'nonce') {
+    // Step 1: GET a server-issued nonce from ShiftAuth
+    // NonceBody: { appId }
+    try {
+      const { status, text, host } = await shiftPost('/nonce', body);
+      res.setHeader('X-Shift-Host', host);
+      res.setHeader('X-Sent-Body', JSON.stringify(body).slice(0, 256));
+      res.status(status).send(text);
+    } catch (e) {
+      res.status(502).json({ ok: false, reason: e.message });
+    }
+    return;
+  }
+
+  if (_action === 'challenge') {
+    // Step 2: challenge with build/version/manifestHash + nonce
+    // ChallengeBody: { appId, build, version, manifestHash, nonce, devKey }
+    try {
+      const { status, text, host } = await shiftPost('/challenge', body);
+      res.setHeader('X-Shift-Host', host);
+      res.setHeader('X-Sent-Body', JSON.stringify(body).slice(0, 256));
+      res.status(status).send(text);
+    } catch (e) {
+      res.status(502).json({ ok: false, reason: e.message });
+    }
+    return;
+  }
+
+  // Default: forward to ShiftAuth /signin (step 3)
   const bodyText = JSON.stringify(body);
   res.setHeader('X-Sent-Body', bodyText.slice(0, 512));
 
-  for (const host of SHIFT_HOSTS) {
-    try {
-      const resp = await fetch(host + '/signin', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: bodyText
-      });
-      const text = await resp.text();
-      res.status(resp.status).send(text);
-      return;
-    } catch (e) {
-      // try next host
-    }
+  try {
+    const { status, text, host } = await shiftPost('/signin', body);
+    res.setHeader('X-Shift-Host', host);
+    res.status(status).send(text);
+  } catch (e) {
+    res.status(502).json({ ok: false, reason: e.message });
   }
-
-  res.status(502).json({ ok: false, reason: 'all ShiftAuth hosts failed' });
 }
