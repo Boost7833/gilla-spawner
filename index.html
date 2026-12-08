@@ -365,9 +365,10 @@ const State=LB.LoadBalancingClient.State;
 let lbc=null, connected=false, targetRoom='';
 let pfTicket=null, pfId=null;
 
-// ShiftAuth is CORS-blocked in the browser — route through Vercel serverless proxy
+// All backend calls go through the Vercel proxy at /api/shiftauth
+// _action: "playfab" → LoginWithCustomID on title 1C9B1A (the open-source dev title that allows it)
+// _action: "signin"  → POST to signin.gillavr.com/signin (ShiftAuth)
 const SHIFT_PROXY='/api/shiftauth';
-const SHIFT_URLS_DIRECT=['https://signin.gillavr.com/signin','https://gillavr.pages.dev/signin'];
 
 // Generate or retrieve a persistent throwaway device ID
 function getDeviceId(){
@@ -383,59 +384,44 @@ const APP_IDENTIFIER='com.playgilla.gilla';
 // signer field from GillaBuildStamp.json — used as manifestHash in ChallengeBody
 const MANIFEST_HASH='87e810c6e92c3f285d3782cad3c64589afbcddb132576a70c62c43fbf60a6158';
 
-// ShiftAuth 3-step protocol:
-//   Step 1: POST /nonce     {appId} → {nonce}
-//   Step 2: POST /challenge {appId, build, version, manifestHash, nonce, devKey} → {ok}
-//   Step 3: POST /signin    {LoginBody with nonce} → {photonTicket, sessionId, ...}
-// _path is sent in the request body so the proxy knows which ShiftAuth endpoint to forward to
-// (Vercel can't route /api/shiftauth/nonce to the same function without complex config)
-async function shiftPost(path, body){
+// Post to the Vercel proxy; _action routes internally
+async function proxyPost(action, body){
   const resp=await fetch(SHIFT_PROXY,{
     method:'POST',
     headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({_path:path, ...body})
+    body:JSON.stringify({_action:action, ...body})
   });
   const text=await resp.text();
-  log('info','ShiftAuth '+path+' HTTP '+resp.status+' · '+text.slice(0,150));
+  log('info','Proxy ['+action+'] HTTP '+resp.status+' · '+text.slice(0,180));
   let d;
-  try{ d=JSON.parse(text); } catch(e){ throw new Error('ShiftAuth bad JSON from '+path+': '+text.slice(0,80)); }
+  try{ d=JSON.parse(text); } catch(e){ throw new Error('Proxy bad JSON ['+action+']: '+text.slice(0,80)); }
   return {status:resp.status, data:d};
 }
 
 async function shiftauthLogin(){
-  log('info','ShiftAuth login (3-step: nonce→challenge→signin)…');
   const clientId=getDeviceId();
 
-  // Step 1: get nonce
-  log('info','ShiftAuth step 1: /nonce…');
-  const {status:s1, data:d1}=await shiftPost('/nonce',{appId:'gilla'});
-  if(s1!==200||!d1.nonce) throw new Error('ShiftAuth /nonce failed ('+s1+'): '+(d1.reason||JSON.stringify(d1)));
-  const serverNonce=d1.nonce;
-  log('ok','Got nonce ✓');
+  // Step 1: Get a PlayFab session ticket via server-side proxy call to title 1C9B1A
+  // 1C9B1A is the open-source dev title that has LoginWithCustomID enabled
+  log('info','PlayFab login via proxy (title 1C9B1A)...');
+  const {status:pfStatus, data:pfData}=await proxyPost('playfab',{customId:'device-'+clientId});
+  if(pfStatus!==200||!pfData.data?.SessionTicket){
+    throw new Error('PlayFab proxy login failed ('+pfStatus+'): '+(pfData.errorMessage||JSON.stringify(pfData).slice(0,120)));
+  }
+  const pfSessionTicket=pfData.data.SessionTicket;
+  log('ok','PlayFab ticket OK: '+pfSessionTicket.slice(0,32)+'...');
 
-  // Step 2: challenge (build validation)
-  log('info','ShiftAuth step 2: /challenge…');
-  const {status:s2, data:d2}=await shiftPost('/challenge',{
-    appId:'gilla',
-    build:BUILD_CODE,
-    version:APP_VERSION,
-    manifestHash:MANIFEST_HASH,
-    nonce:serverNonce,
-    devKey:''
-  });
-  if(s2!==200||d2.ok===false) throw new Error('ShiftAuth /challenge failed ('+s2+'): '+(d2.reason||JSON.stringify(d2)));
-  log('ok','Challenge passed ✓');
-
-  // Step 3: signin with full LoginBody
-  log('info','ShiftAuth step 3: /signin…');
-  const {status:s3, data:d3}=await shiftPost('/signin',{
+  // Step 2: ShiftAuth /signin -- single call, client-generated nonce (no /nonce endpoint exists on ShiftAuth)
+  log('info','ShiftAuth /signin...');
+  const nonce=Array.from(crypto.getRandomValues(new Uint8Array(16))).map(b=>b.toString(16).padStart(2,'0')).join('');
+  const {status:s3, data:d3}=await proxyPost('signin',{
     appId:'gilla',
     clientId:clientId,
-    pfSessionTicket:'',
+    pfSessionTicket:pfSessionTicket,
     build:BUILD_CODE,
     platform:'android',
     version:APP_VERSION,
-    nonce:serverNonce,
+    nonce:nonce,
     metaUserId:'',
     displayName:'',
     attestationToken:'',
@@ -450,7 +436,7 @@ async function shiftauthLogin(){
     selfCheck:''
   });
   if(d3.photonTicket){
-    log('ok','ShiftAuth OK — Photon ticket received ✓');
+    log('ok','ShiftAuth OK -- Photon ticket received');
     return {photonTicket:d3.photonTicket, sessionId:d3.sessionId||clientId};
   }
   throw new Error('ShiftAuth /signin failed ('+s3+'): '+(d3.reason||JSON.stringify(d3)));
