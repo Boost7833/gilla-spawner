@@ -66,8 +66,6 @@ export default async function handler(req, res) {
   }
 
   if (_action === 'nonce') {
-    // Step 1: GET a server-issued nonce from ShiftAuth
-    // NonceBody: { appId }
     try {
       const { status, text, host } = await shiftPost('/nonce', body);
       res.setHeader('X-Shift-Host', host);
@@ -80,8 +78,6 @@ export default async function handler(req, res) {
   }
 
   if (_action === 'challenge') {
-    // Step 2: challenge with build/version/manifestHash + nonce
-    // ChallengeBody: { appId, build, version, manifestHash, nonce, devKey }
     try {
       const { status, text, host } = await shiftPost('/challenge', body);
       res.setHeader('X-Shift-Host', host);
@@ -90,6 +86,31 @@ export default async function handler(req, res) {
     } catch (e) {
       res.status(502).json({ ok: false, reason: e.message });
     }
+    return;
+  }
+
+  if (_action === 'probe') {
+    // Raw probe: try GET and POST on multiple paths to discover what endpoints exist
+    const paths = ['/signin', '/nonce', '/challenge', '/ticket', '/login', '/auth', '/'];
+    const results = {};
+    for (const path of paths) {
+      for (const method of ['GET', 'POST']) {
+        const key = method + ' ' + path;
+        for (const host of SHIFT_HOSTS) {
+          try {
+            const opts = { method, headers: { 'Content-Type': 'application/json' } };
+            if (method === 'POST') opts.body = JSON.stringify({ appId: 'gilla' });
+            const r = await fetch(host + path, opts);
+            const t = await r.text();
+            results[key] = { status: r.status, body: t.slice(0, 100), host };
+            break;
+          } catch (e) {
+            results[key] = { error: e.message };
+          }
+        }
+      }
+    }
+    res.status(200).json(results);
     return;
   }
 
